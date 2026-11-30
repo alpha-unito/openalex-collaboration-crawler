@@ -10,6 +10,7 @@ try:
     graph_directory                 = configuration["workflow_data"] + "/" + configuration["country"] + "/" + configuration["backbones"]["outputs"]["backbone_directory"]
     output_stats_file               = configuration["statistics_out_basedir"] + "/" + configuration["bacbone_structural_statistics"]["outputs"]["output_stats_file"]
     output_stats_file_largest_cc    = configuration["statistics_out_basedir"] + "/" + configuration["bacbone_structural_statistics"]["outputs"]["output_stats_file_largest_cc"]
+    cbd_file                        = configuration["statistics_out_basedir"] + "/" + configuration["bacbone_structural_statistics"]["outputs"]["clustering_by_degree_file"]
     os.makedirs(configuration["statistics_out_basedir"], exist_ok=True)
 except Exception as e:
     print("Error: key {} not found".format(e))
@@ -28,7 +29,9 @@ print(f"\n[ANALYSIS OUTPUTS]")
 print(f"  General Stats File:       {output_stats_file}")
 print(f"  Largest CC Stats File:    {output_stats_file_largest_cc}")
 
+print(f"  Clustering by degree:     {cbd_file}")
+
 print(f"\n{'='*60}\n")
 
 from compute_structural_statistics import run
-run(graph_directory, output_stats_file, output_stats_file_largest_cc, True)
+run(graph_directory, output_stats_file, output_stats_file_largest_cc, True, clustering_by_degree_file=cbd_file)

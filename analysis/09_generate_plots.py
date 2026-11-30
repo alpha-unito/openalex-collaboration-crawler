@@ -1,4 +1,5 @@
 import pandas as pd
+import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.ticker import NullFormatter
 import tomllib
@@ -31,8 +32,14 @@ try:
     path_clustering_stats_file = base_dir / cfg["path_clustering_statistics"]["outputs"]["stats_file"]
     
     validation_stats_filename_random = cfg["statistics_out_basedir"] + "/" + cfg["graph_property_validation"]["outputs"]["stats_out_random"]
+    validation_stats_filename_gnm = cfg["statistics_out_basedir"] + "/" + cfg["graph_property_validation"]["outputs"]["stats_out_gnm"]
     validation_stats_filename = cfg["statistics_out_basedir"] + "/" + cfg["graph_property_validation"]["outputs"]["stats_out"]
     validation_out_filename = base_dir / cfg["plot_generation"]["outputs"]["random_validation_output_filename"]
+
+    cbd_file = base_dir / cfg["bacbone_structural_statistics"]["outputs"]["clustering_by_degree_file"]
+    cbd_plot = base_dir / cfg["plot_generation"]["outputs"]["clustering_by_degree_plot_filename"]
+    cbd_validation_file = base_dir / cfg["graph_property_validation"]["outputs"]["clustering_by_degree_out"]
+    cbd_validation_plot = base_dir / cfg["plot_generation"]["outputs"]["clustering_by_degree_validation_plot_filename"]
 
 except KeyError as e:
     raise RuntimeError(f"Missing config key: {e}")
@@ -51,6 +58,8 @@ def dataset_sort_key(name: str):
 
 def prepare_df(path: Path) -> pd.DataFrame:
     df = pd.read_csv(path)
+    # the stats scripts append to their CSVs, so re-runs leave duplicates: keep the latest row per graph
+    df = df.drop_duplicates(subset="graph_name", keep="last")
     df = df[df["graph_name"].str.extract(r"(\d{4}_\d{4})", expand=False).isin(interval_order)]
 
     df["label"] = (
@@ -303,9 +312,11 @@ print(f"Saved plot to {combined_output_plot}")
 
 style_validation = dict(marker="o", linestyle="-", label="Real network")
 style_validation_random = dict(marker="o", linestyle="--", label="Random generated network")
+style_validation_gnm = dict(marker="s", linestyle=":", label="G(n,m) random network")
 
 df_validation = prepare_df(validation_stats_filename)
 df_validation_random = prepare_df(validation_stats_filename_random)
+df_validation_gnm = prepare_df(validation_stats_filename_gnm)
 labels = df_validation["label"]
 
 
@@ -322,6 +333,8 @@ for ax, (col, title) in zip(axes, validation_metrics):
 
     ax.plot(labels, df_validation[col], **style_validation)
     ax.errorbar(labels, df_validation_random[col], yerr=std, capsize=4, elinewidth=1.5, **style_validation_random)
+    std_gnm = df_validation_gnm[f"{col}_var"].pow(0.5)
+    ax.errorbar(labels, df_validation_gnm[col], yerr=std_gnm, capsize=4, elinewidth=1.5, **style_validation_gnm)
     ax.set_title(title)
     ax.tick_params(axis="x", rotation=90)
     ax.grid(True)
@@ -336,8 +349,8 @@ axes[0].set_ylabel("Value")
 handles, _ = axes[0].get_legend_handles_labels()
 fig.legend(
     handles,
-    ["Real network", r"Random generated network (mean $\pm\sigma$)"],
-    loc="upper center", bbox_to_anchor=(0.5, 0.995), ncol=2, fontsize=14,
+    ["Real network", r"Random generated network (mean $\pm\sigma$)", r"G(n,m) random network (mean $\pm\sigma$)"],
+    loc="upper center", bbox_to_anchor=(0.5, 0.995), ncol=3, fontsize=14,
 )
 fig.tight_layout(rect=[0, 0, 1, 0.92])
 
@@ -345,3 +358,92 @@ fig.savefig(validation_out_filename)
 plt.close()
 
 print(f"Saved plot to {validation_out_filename}")
+
+########################################
+#   Clustering coefficient by degree   #
+########################################
+# Requires the CSVs produced by scripts 04 and 08. Degrees are log-binned for readability.
+
+def log_bin_cbd(d, bins_per_decade=5):
+    """Log-bin a C(k) table (columns degree, mean_clustering, n_nodes[, std_clustering]).
+    Raw per-degree values are very noisy at high k (few nodes per degree): average
+    C(k) over log-spaced degree bins, weighted by the number of nodes."""
+    d = d[d["degree"] > 0].copy()
+    edges = np.unique(np.floor(10 ** (np.arange(0, np.log10(d["degree"].max() + 1) + 1.0 / bins_per_decade,
+                                                 1.0 / bins_per_decade))).astype(int))
+    d["bin"] = np.digitize(d["degree"], edges)
+    rows = []
+    for _, g in d.groupby("bin"):
+        w = g["n_nodes"]
+        row = {
+            "degree": np.exp((np.log(g["degree"]) * w).sum() / w.sum()),
+            "mean_clustering": (g["mean_clustering"] * w).sum() / w.sum(),
+            "n_nodes": w.sum(),
+        }
+        if "std_clustering" in g:
+            row["std_clustering"] = (g["std_clustering"].fillna(0) * w).sum() / w.sum()
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def cbd_panels(df, n_graphs):
+    ncols = min(3, n_graphs)
+    nrows = -(-n_graphs // ncols)
+    fig, axes = plt.subplots(nrows, ncols, figsize=(6 * ncols, 4.5 * nrows), squeeze=False)
+    return fig, axes.flatten()
+
+
+def prepare_label(name):
+    return (re.sub(r"(weighted_|backbone_|_dataset|\.csv)", "", name))
+
+
+if cbd_file.exists():
+    df_cbd = pd.read_csv(cbd_file)
+    df_cbd = df_cbd[df_cbd["graph_name"].str.extract(r"(\d{4}_\d{4})", expand=False).isin(interval_order)]
+    names = sorted(df_cbd["graph_name"].unique(), key=lambda n: dataset_sort_key(prepare_label(n)))
+    fig, axes = cbd_panels(df_cbd, len(names))
+    for ax, name in zip(axes, names):
+        d = log_bin_cbd(df_cbd[df_cbd["graph_name"] == name])
+        ax.plot(d["degree"], d["mean_clustering"], marker="o", linestyle="-")
+        ax.set_xscale("log")
+        ax.set_title(prepare_label(name))
+        ax.set_xlabel("Degree k")
+        ax.set_ylabel("Mean clustering C(k)")
+        ax.grid(True)
+    for ax in axes[len(names):]:
+        ax.set_visible(False)
+    fig.tight_layout()
+    fig.savefig(cbd_plot)
+    plt.close()
+    print(f"Saved plot to {cbd_plot}")
+else:
+    print(f"Skipping clustering-by-degree plot: {cbd_file} not found (run 04 first)")
+
+if cbd_validation_file.exists():
+    df_v = pd.read_csv(cbd_validation_file)
+    df_v = df_v[df_v["graph_name"].str.extract(r"(\d{4}_\d{4})", expand=False).isin(interval_order)]
+    names = sorted(df_v["graph_name"].unique(), key=lambda n: dataset_sort_key(prepare_label(n)))
+    fig, axes = cbd_panels(df_v, len(names))
+    for ax, name in zip(axes, names):
+        for source, d in df_v[df_v["graph_name"] == name].groupby("source"):
+            d = log_bin_cbd(d)
+            if source == "real":
+                ax.plot(d["degree"], d["mean_clustering"], marker="o", linestyle="-", label="Real network")
+            else:
+                lbl = "G(n,m)" if "gnm" in source else "Configuration model"
+                ax.errorbar(d["degree"], d["mean_clustering"], yerr=d["std_clustering"].fillna(0),
+                            marker="s" if "gnm" in source else "^", linestyle="--", capsize=2, label=lbl)
+        ax.set_xscale("log")
+        ax.set_title(prepare_label(name))
+        ax.set_xlabel("Degree k")
+        ax.set_ylabel("Mean clustering C(k)")
+        ax.grid(True)
+    for ax in axes[len(names):]:
+        ax.set_visible(False)
+    fig.legend(*axes[0].get_legend_handles_labels(), loc="upper center", ncol=3, fontsize=14)
+    fig.tight_layout(rect=[0, 0, 1, 0.94])
+    fig.savefig(cbd_validation_plot)
+    plt.close()
+    print(f"Saved plot to {cbd_validation_plot}")
+else:
+    print(f"Skipping null-model clustering-by-degree plot: {cbd_validation_file} not found (run 08 first)")

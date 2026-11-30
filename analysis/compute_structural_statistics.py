@@ -54,8 +54,46 @@ def compute_structural_stats(graph, graph_name):
 
     return stats
 
-def run(graph_input_directory, output_stats_file, output_stats_file_largest_cc, is_bacbone=False):
-    
+def clustering_by_degree(degrees, clustering):
+    """
+    Average local clustering coefficient for each degree value.
+    :param degrees: per-node degrees
+    :param clustering: per-node local clustering coefficients (same order)
+    :return: DataFrame with columns degree, mean_clustering, n_nodes
+    """
+    df = pd.DataFrame({"degree": degrees, "clustering": clustering})
+    out = df.groupby("degree")["clustering"].agg(["mean", "size"]).reset_index()
+    out.columns = ["degree", "mean_clustering", "n_nodes"]
+    return out
+
+
+def local_clustering_rwx(graph):
+    """
+    Local clustering coefficient of every node of a rustworkx PyGraph.
+    :return: (degrees, clustering) lists ordered by node index
+    """
+    nodes = list(graph.node_indices())
+    neigh = {n: set(graph.neighbors(n)) - {n} for n in nodes}
+    degrees, clustering = [], []
+    for n in nodes:
+        nb = neigh[n]
+        k = len(nb)
+        degrees.append(k)
+        if k < 2:
+            clustering.append(0.0)
+            continue
+        links = sum(len(nb & neigh[m]) for m in nb) / 2
+        clustering.append(2 * links / (k * (k - 1)))
+    return degrees, clustering
+
+
+def run(graph_input_directory, output_stats_file, output_stats_file_largest_cc, is_bacbone=False, clustering_by_degree_file=None):
+    """
+    clustering_by_degree_file: if set (backbones only), the clustering coefficient by degree
+    of each graph is computed and written to this CSV (overwritten on each run).
+    """
+    clustering_frames = []
+
     for path in os.listdir(graph_input_directory):
         if not path.endswith(".csv"):
             continue
@@ -98,6 +136,13 @@ def run(graph_input_directory, output_stats_file, output_stats_file_largest_cc, 
         print(f"Graph {graph_name} loaded with {len(graph.nodes())} nodes and {len(graph.edges())} edges")
         
         print(f"Computing statistics for graph {graph_name}")
+        if clustering_by_degree_file is not None:
+            print(f"Computing clustering coefficient by degree for graph {graph_name}")
+            degs, clus = local_clustering_rwx(graph)
+            cbd = clustering_by_degree(degs, clus)
+            cbd.insert(0, "graph_name", path)
+            clustering_frames.append(cbd)
+
         # # compute the structural statistics
         stats = compute_structural_stats(graph, graph_name)
         
@@ -128,3 +173,7 @@ def run(graph_input_directory, output_stats_file, output_stats_file_largest_cc, 
         else:
             # append the new stats to the existing csv file
             df.to_csv(output_stats_file_largest_cc, mode='a', header=False, index=False)
+
+    if clustering_by_degree_file is not None and clustering_frames:
+        pd.concat(clustering_frames).to_csv(clustering_by_degree_file, index=False)
+        print(f"Stored clustering by degree to {clustering_by_degree_file}")

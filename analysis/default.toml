@@ -99,6 +99,8 @@ output_stats_file = "structural_stats_backbone.csv"
 
 # Output file for structural statistics of the largest connected component
 output_stats_file_largest_cc = "largestCC_structural_backbone.csv"
+# Output file for clustering coefficient by degree
+clustering_by_degree_file = "backbone_clustering_by_degree.csv"
 
 #=====================================#
 #      COMMUNITY EXTRACTION STEP      #
@@ -150,15 +152,19 @@ structural_step_plot_filename = "structural_stats.pdf"
 backbone_structural_step_plot_filename = "backbone_structural_stats.pdf"
 combined_structural_step_plot_filename = "combined_structural_stats.pdf"
 random_validation_output_filename = "random_plots_validation_null_hypotesis.pdf"
+clustering_by_degree_plot_filename = "backbone_clustering_by_degree.pdf"
+clustering_by_degree_validation_plot_filename = "clustering_by_degree_null_models.pdf"
 
 #=====================================#
 #     Graph property validation       #
 #=====================================#
 
 [graph_property_validation]
-iterations = 10
+iterations = 100
 outputs.stats_out = "graph_property_validation.csv" #Statistics for the original bacbone
 outputs.stats_out_random = "graph_property_validation_random.csv" #statistics for the random generated graphs
+outputs.stats_out_gnm = "graph_property_validation_gnm.csv" #statistics for the G(n,m) random graphs
+outputs.clustering_by_degree_out = "graph_property_validation_clustering_by_degree.csv" #C(k) real vs null models
 
 #=====================================#
 # PATH / CLUSTERING / ASSORTATIVITY   #

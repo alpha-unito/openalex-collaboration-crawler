@@ -103,12 +103,17 @@ The method is made of five stages.
   http://127.0.0.1:<viewer_port>/ (localhost only) until Ctrl+C. The page, plain HTML + Canvas with no
   external dependencies, offers:
   * an interval selector (also <- / -> keys), pan (drag) and zoom (wheel), fit to view;
+  * rotation of the layout around its center (toolbar arrows or R / Shift+R: 10 deg, Shift+click: 90 deg),
+    kept per interval and applied to hover, selection and export;
   * per-community toggles ("only" isolates one), a toggle for the gray linked communities and one for the
     edges between different communities;
   * hover tooltips (author id, community, backbone degree);
   * area selection (Shift+drag, or the "Select area" tool);
   * PNG export of the current view, the selected area or the whole (visible) graph, at 1x/2x/4x, with or
     without title and legend, on white or transparent background.
+    Title and legend text are sized for print: given the width the figure will have in the paper (cm) and
+    the legend font size (pt), the text scales with the image width; the legend is one column on the
+    right of the graph, vertically centered, with long names wrapped (at most ~40% of the width).
 
 Usage:  python 14_backbone_visualization.py [config.toml] [--serve [--port N] [--no-browser]]
 """

@@ -148,12 +148,21 @@
       <label class="check"><input type="checkbox" id="exp-legend" checked> Legend</label>
       <label class="check"><input type="checkbox" id="exp-transparent"> Transparent background</label>
     </fieldset>
+    <fieldset>
+      <legend>Text size in the paper</legend>
+      <div class="row">
+        <label>Printed width <input type="number" id="exp-print-width" value="16" min="4" max="60" step="0.5" style="width:5em"> cm</label>
+        <label>Legend <input type="number" id="exp-font-pt" value="9" min="4" max="24" step="0.5" style="width:4.5em"> pt</label>
+      </div>
+      <div class="hint">Text is scaled to the image width, so it prints at this size when the whole figure (graph + legend) is this wide (e.g. \includegraphics[width=\textwidth]).</div>
+    </fieldset>
     <button class="primary" id="export">Export PNG</button>
     <div class="hint" id="export-info" style="margin-top:6px"></div>
   </section>
 
   <section class="hint">
-    Drag to pan · wheel to zoom · Shift+drag (or “Select area”) to select a region · ← / → change interval.
+    Drag to pan · wheel to zoom · Shift+drag (or “Select area”) to select a region · ← / → change interval ·
+    ↺ / ↻ (or Shift+R / R) rotate by 10°, Shift+click for 90°.
     Hub collapsing is off here: every author is drawn.
   </section>
 </aside>
@@ -163,6 +172,8 @@
   <div class="toolbar">
     <button id="select-tool" title="Drag on the graph to select an area to export">Select area</button>
     <button id="clear-selection" disabled>Clear selection</button>
+    <button id="rotate-ccw" title="Rotate 10° counter-clockwise (Shift+click: 90°) · key: Shift+R">↺</button>
+    <button id="rotate-cw" title="Rotate 10° clockwise (Shift+click: 90°) · key: R">↻</button>
     <button id="fit" title="Fit visible communities">Fit</button>
   </div>
   <div id="tooltip"></div>
@@ -250,8 +261,41 @@ function prepare(raw) {
     if (!byRank.has(rank[i])) byRank.set(rank[i], []);
     byRank.get(rank[i]).push(i);
   }
+  // original layout coordinates and their bounding-box center, used as the rotation pivot
+  let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+  for (let i = 0; i < n; i++) {
+    if (x[i] < bx0) bx0 = x[i]; if (x[i] > bx1) bx1 = x[i];
+    if (y[i] < by0) by0 = y[i]; if (y[i] > by1) by1 = y[i];
+  }
   return { ...raw, n, x, y, rank, degree, radius, groups, byRank,
+           ox: Float32Array.from(x), oy: Float32Array.from(y),
+           cx: n ? (bx0 + bx1) / 2 : 0, cy: n ? (by0 + by1) / 2 : 0, angle: 0,
            ids: raw.nodes.id, community: raw.nodes.community };
+}
+
+// Rotate the layout of the current interval by `deg` degrees (positive = clockwise on screen) around
+// its center. Node coordinates are rewritten, so fit, hover, selection and export follow the rotation;
+// the point at the center of the screen stays where it is.
+function rotate(deg) {
+  if (!data) return;
+  const sx = canvas.clientWidth / 2, sy = canvas.clientHeight / 2;
+  const before = toWorld(sx, sy);
+  data.angle = ((data.angle + deg) % 360 + 360) % 360;
+  const a = data.angle * Math.PI / 180, cos = Math.cos(a), sin = Math.sin(a);
+  const { ox, oy, cx, cy, x, y } = data;
+  for (let i = 0; i < data.n; i++) {
+    const dx = ox[i] - cx, dy = oy[i] - cy;
+    x[i] = cx + dx * cos - dy * sin;
+    y[i] = cy + dx * sin + dy * cos;
+  }
+  // where the old screen-center point moved to, then pan so it is back at the screen center
+  const r = deg * Math.PI / 180, dx = before.x - cx, dy = before.y - cy;
+  const wx = cx + dx * Math.cos(r) - dy * Math.sin(r), wy = cy + dx * Math.sin(r) + dy * Math.cos(r);
+  view.tx = sx - wx * view.scale;
+  view.ty = sy - wy * view.scale;
+  clearSelection();
+  updateStats();
+  requestDraw();
 }
 
 // ------------------------------------------------------------------ sidebar
@@ -307,7 +351,8 @@ function updateStats() {
   document.getElementById("stats").textContent =
     `${s.authors.toLocaleString()} authors · ${s.edges.toLocaleString()} edges · ` +
     `${s.components.toLocaleString()} component${s.components === 1 ? "" : "s"} · ` +
-    `top ${data.communities.length} + ${s.connected_communities} linked communities`;
+    `top ${data.communities.length} + ${s.connected_communities} linked communities` +
+    (data.angle ? ` · rotated ${Math.round(data.angle)}°` : "");
 }
 
 function escapeHtml(s) {
@@ -625,59 +670,90 @@ function exportPng() {
   const k = plan.k;
   const font = "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
 
-  // header / legend bands
-  const pad = 16 * k;
-  const titleH = withTitle ? 54 * k : 0;
+  // Text is sized for print: the whole image (graph + legend on its right) is assumed to be scaled to
+  // `printCm` cm in the paper. Legend dimensions are computed in points first, the graph gets the rest of
+  // the printed width, and that fixes how many pixels one point is.
+  const printCm = Math.max(Number(document.getElementById("exp-print-width").value) || 16, 1);
+  const f = Math.max(Number(document.getElementById("exp-font-pt").value) || 9, 1);
+  const totalPt = printCm / 2.54 * 72;
+  const markerPt = 0.8 * f, gapPt = 0.45 * f, padPt = 0.9 * f, lineHPt = 1.3 * f, entryGapPt = 0.35 * f;
+
+  // legend entries, wrapped to at most ~40% of the printed width (measured at 1 px = 1 pt)
   const entries = withLegend ? legendEntries() : [];
-  const cols = plan.w > 900 * k ? 2 : 1;
-  const lineH = 20 * k;
-  const legendH = entries.length ? Math.ceil(entries.length / cols) * lineH + 2 * pad : 0;
+  const measure = document.createElement("canvas").getContext("2d");
+  measure.font = `${f}px ${font}`;
+  const textCapPt = Math.max(0.4 * totalPt - markerPt - gapPt - 2 * padPt, 6 * f);
+  const wrap = text => {
+    const lines = [];
+    let line = "";
+    for (const word of text.split(" ")) {
+      const candidate = line ? `${line} ${word}` : word;
+      if (line && measure.measureText(candidate).width > textCapPt) { lines.push(line); line = word; }
+      else line = candidate;
+    }
+    if (line) lines.push(line);
+    return lines;
+  };
+  const wrapped = entries.map(e => ({ color: e.color, lines: wrap(e.text) }));
+  const textPt = wrapped.length
+    ? Math.max(...wrapped.flatMap(e => e.lines.map(l => measure.measureText(l).width))) : 0;
+  const legendPt = wrapped.length ? padPt + markerPt + gapPt + textPt + padPt : 0;
+  const pxPerPt = plan.w / Math.max(totalPt - legendPt, 0.2 * totalPt);
+  const px = pt => pt * pxPerPt;
+
+  const fs = px(f);
+  const pad = px(padPt);
+  const titleFs = 1.35 * fs, subFs = 0.95 * fs;
+  const titleH = withTitle ? pad + titleFs * 1.25 + subFs * 1.35 + 0.4 * pad : 0;
+  const legendW = Math.ceil(px(legendPt));
+  const nLines = wrapped.reduce((a, e) => a + e.lines.length, 0);
+  const legendH = wrapped.length ? px(nLines * lineHPt + (wrapped.length - 1) * entryGapPt) : 0;
+  const bodyH = Math.max(plan.h, wrapped.length ? legendH + 2 * pad : 0);
 
   const out = document.createElement("canvas");
-  out.width = plan.w;
-  out.height = Math.round(plan.h + titleH + legendH);
+  out.width = plan.w + legendW;
+  out.height = Math.round(titleH + bodyH);
   const c = out.getContext("2d");
   const background = transparent ? null : "#ffffff";
   if (background) { c.fillStyle = background; c.fillRect(0, 0, out.width, out.height); }
 
-  // graph: rendered on its own canvas (world bounds -> plan.w x plan.h px), then placed below the title
+  // graph: rendered on its own canvas (world bounds -> plan.w x plan.h px), below the title, centered
+  // vertically when the legend is taller than the graph
   const scale = plan.w / (plan.bounds.x1 - plan.bounds.x0);
   const graphCanvas = document.createElement("canvas");
   graphCanvas.width = plan.w;
   graphCanvas.height = plan.h;
   render(graphCanvas.getContext("2d"), { scale, tx: -plan.bounds.x0 * scale, ty: -plan.bounds.y0 * scale },
          plan.w, plan.h, k, background);
-  c.drawImage(graphCanvas, 0, titleH);
+  c.drawImage(graphCanvas, 0, Math.round(titleH + (bodyH - plan.h) / 2));
 
   // title
   c.fillStyle = "#1f1f1e";
   c.textBaseline = "top";
   if (withTitle) {
-    c.font = `600 ${20 * k}px ${font}`;
-    c.fillText(`Backbone ${data.label}`, pad, 10 * k);
-    c.font = `${12 * k}px ${font}`;
+    c.font = `600 ${titleFs}px ${font}`;
+    c.fillText(`Backbone ${data.label}`, pad, pad);
+    c.font = `${subFs}px ${font}`;
     c.fillStyle = "#5f5e5a";
     const s = data.stats;
-    c.fillText(`${s.authors.toLocaleString()} authors · ${s.edges.toLocaleString()} edges · top ${data.communities.length} communities + ${s.connected_communities} linked · no hub collapsing`, pad, 35 * k);
+    c.fillText(`${s.authors.toLocaleString()} authors · ${s.edges.toLocaleString()} edges · top ${data.communities.length} communities + ${s.connected_communities} linked · no hub collapsing`,
+               pad, pad + titleFs * 1.25, out.width - 2 * pad);
   }
 
-  // legend
-  if (entries.length) {
-    const colW = (plan.w - 2 * pad) / cols;
-    const rows = Math.ceil(entries.length / cols);
-    c.font = `${12 * k}px ${font}`;
-    entries.forEach((entry, i) => {
-      const col = Math.floor(i / rows), row = i % rows;
-      const ex = pad + col * colW, ey = titleH + plan.h + pad + row * lineH;
+  // legend: one column on the right of the graph, centered vertically on it
+  if (wrapped.length) {
+    const marker = px(markerPt), lineH = px(lineHPt);
+    const x = plan.w + pad;
+    let y = titleH + (bodyH - legendH) / 2;
+    c.font = `${fs}px ${font}`;
+    c.textBaseline = "middle";
+    for (const entry of wrapped) {
       c.fillStyle = entry.color;
-      c.beginPath(); c.arc(ex + 6 * k, ey + 7 * k, 5 * k, 0, 2 * Math.PI); c.fill();
+      c.beginPath(); c.arc(x + marker / 2, y + lineH / 2, marker / 2, 0, 2 * Math.PI); c.fill();
       c.fillStyle = "#1f1f1e";
-      let text = entry.text;
-      const maxW = colW - 24 * k;
-      while (c.measureText(text).width > maxW && text.length > 4) text = text.slice(0, -2);
-      if (text !== entry.text) text = text.slice(0, -1) + "…";
-      c.fillText(text, ex + 18 * k, ey);
-    });
+      entry.lines.forEach((line, i) => c.fillText(line, x + marker + px(gapPt), y + (i + 0.5) * lineH));
+      y += entry.lines.length * lineH + px(entryGapPt);
+    }
   }
 
   out.toBlob(blob => {
@@ -705,6 +781,8 @@ document.addEventListener("keydown", e => {
   if (e.key === "ArrowLeft") step(-1);
   if (e.key === "ArrowRight") step(1);
   if (e.key === "Escape") { setSelectMode(false); clearSelection(); }
+  if (e.key === "r") rotate(10);
+  if (e.key === "R") rotate(-10);
 });
 document.getElementById("show-all").addEventListener("click", () => {
   visible = new Set([-1, ...data.communities.map(c => c.rank - 1)]); syncLegend();
@@ -715,6 +793,8 @@ document.getElementById("fit").addEventListener("click", fit);
 document.getElementById("select-tool").addEventListener("click", () => setSelectMode(!selectMode));
 document.getElementById("clear-selection").addEventListener("click", clearSelection);
 document.getElementById("export").addEventListener("click", exportPng);
+document.getElementById("rotate-cw").addEventListener("click", e => rotate(e.shiftKey ? 90 : 10));
+document.getElementById("rotate-ccw").addEventListener("click", e => rotate(e.shiftKey ? -90 : -10));
 for (const input of document.querySelectorAll('input[name="region"], input[name="res"]')) {
   input.addEventListener("change", updateExportInfo);
 }
